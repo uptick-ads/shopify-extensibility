@@ -1,5 +1,10 @@
 # Changelog
 
+## [2026.11.30+1] - 2026-11-30
+
+### 🚀 Added
+- [sc-6320] Send extra flow request fields in a form body
+
 ## [2026.11.24+1] - 2026-11-24
 
 ### 🔧 Miscellaneous

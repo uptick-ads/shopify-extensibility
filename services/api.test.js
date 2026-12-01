@@ -499,23 +499,27 @@ describe("api", () => {
         expect(Object.fromEntries(createOptions.body)).toStrictEqual({ email_sha256: exampleCanonical, email_sha256_basic: exampleBasic });
       });
 
-      test("asks a host with an integration id for the flow_url so the body isn't lost to a redirect", async () => {
+      test("sends no body for a host with an integration id, which skips the shop lookup", async () => {
         const { api, url, options, createUrl, createOptions } = await flowRequest("jane@example.com", { integrationId: "place-id" });
 
-        const expectedUrl = new URL(generateFlowURL(api, "order_confirmation", "place-id"));
-        expectedUrl.searchParams.set("no_redirect", "1");
-        expect(url).toBe(expectedUrl.toString());
+        expect(url).toBe(generateFlowURL(api, "order_confirmation", "place-id"));
         expect(options).toStrictEqual({ setLoader: api.noop });
         expect(createUrl).toBe(createdFlowUrl);
-        expect(createOptions.method).toBe("POST");
-        expect(createOptions.body.has("email_sha256")).toBe(true);
+        expect(createOptions).toStrictEqual({ setLoader: api.noop });
       });
 
-      test("leaves a host with an integration id on the redirect when there is no body", async () => {
-        const { api, url, createOptions } = await flowRequest(undefined, { integrationId: "place-id" });
+      test("never reads the email for a host with an integration id", async () => {
+        const api = createApi(true, { integrationId: "place-id" });
+        const readEmail = jest.fn(() => "jane@example.com");
+        Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => ({ get current() { return readEmail(); } }) });
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([{ flow_url: createdFlowUrl }, {}])
+          .mockResolvedValueOnce([null, {}]);
 
-        expect(url).toBe(generateFlowURL(api, "order_confirmation", "place-id"));
-        expect(createOptions).toStrictEqual({ setLoader: api.noop });
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(readEmail).toHaveBeenCalledTimes(0);
       });
 
       test.each([
@@ -534,12 +538,14 @@ describe("api", () => {
       test("stays a GET when reading the email throws, and reports nothing from the error", async () => {
         const api = createApi();
         Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => { throw new Error("Unable to read jane@example.com"); } });
-        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([{ flow_url: createdFlowUrl }, {}])
+          .mockResolvedValueOnce([null, {}]);
 
         await api.getInitialOffer("order_confirmation");
 
-        expect(api.fetchResult).toHaveBeenCalledTimes(1);
-        expect(api.fetchResult.mock.calls[0][1]).toStrictEqual({ setLoader: api.noop });
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(api.fetchResult.mock.calls[1]).toStrictEqual([createdFlowUrl, { setLoader: api.noop }]);
         expect(api.captureException).toHaveBeenCalledTimes(1);
         expect(api.captureException).toHaveBeenCalledWith(new Error("Unable to build flow request body"));
         expect(api.captureException.mock.calls[0][0].message).toBe("Unable to build flow request body");

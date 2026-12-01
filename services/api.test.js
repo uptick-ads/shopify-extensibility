@@ -460,12 +460,14 @@ describe("api", () => {
 
       const createdFlowUrl = "https://api.uptick.com/v1/places/place-id/flows/new?placement=order_confirmation";
 
-      // The first request resolves the place and hands back the flow_url that creates the flow.
-      const flowRequest = async (email, { integrationId = null } = {}) => {
+      // The first request resolves the place and hands back the flow_url that creates the flow, plus what to send with it.
+      const lookupResult = (options = { send_email_hashes: true }) => ({ flow_url: createdFlowUrl, options });
+
+      const flowRequest = async (email, { integrationId = null, lookup = lookupResult() } = {}) => {
         const api = createApi(true, { integrationId });
         api.shopApi.buyerIdentity.email = { current: email };
         api.fetchResult = jest.fn()
-          .mockResolvedValueOnce([{ flow_url: createdFlowUrl }, {}])
+          .mockResolvedValueOnce([lookup, {}])
           .mockResolvedValueOnce([null, {}]);
 
         await api.getInitialOffer("order_confirmation");
@@ -499,6 +501,26 @@ describe("api", () => {
         expect(Object.fromEntries(createOptions.body)).toStrictEqual({ email_sha256: exampleCanonical, email_sha256_basic: exampleBasic });
       });
 
+      test.each([
+        ["the lookup says not to", { send_email_hashes: false }],
+        ["the lookup has no options", undefined],
+        ["the lookup options are empty", {}],
+        ["the flag isn't a boolean", { send_email_hashes: "true" }],
+      ])("sends no body and never reads the email when %s", async (_name, options) => {
+        const api = createApi();
+        const readEmail = jest.fn(() => "jane@example.com");
+        Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => ({ get current() { return readEmail(); } }) });
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([{ flow_url: createdFlowUrl, options }, {}])
+          .mockResolvedValueOnce([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(api.fetchResult.mock.calls[1]).toStrictEqual([createdFlowUrl, { setLoader: api.noop }]);
+        expect(readEmail).toHaveBeenCalledTimes(0);
+      });
+
       test("sends no body for a host with an integration id, which skips the shop lookup", async () => {
         const { api, url, options, createUrl, createOptions } = await flowRequest("jane@example.com", { integrationId: "place-id" });
 
@@ -513,7 +535,7 @@ describe("api", () => {
         const readEmail = jest.fn(() => "jane@example.com");
         Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => ({ get current() { return readEmail(); } }) });
         api.fetchResult = jest.fn()
-          .mockResolvedValueOnce([{ flow_url: createdFlowUrl }, {}])
+          .mockResolvedValueOnce([lookupResult(), {}])
           .mockResolvedValueOnce([null, {}]);
 
         await api.getInitialOffer("order_confirmation");
@@ -539,7 +561,7 @@ describe("api", () => {
         const api = createApi();
         Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => { throw new Error("Unable to read jane@example.com"); } });
         api.fetchResult = jest.fn()
-          .mockResolvedValueOnce([{ flow_url: createdFlowUrl }, {}])
+          .mockResolvedValueOnce([lookupResult(), {}])
           .mockResolvedValueOnce([null, {}]);
 
         await api.getInitialOffer("order_confirmation");
@@ -569,7 +591,7 @@ describe("api", () => {
         const api = createApi();
         api.shopApi.buyerIdentity.email = { current: email };
         const fetchFunction = jest.fn()
-          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ flow_url: createdFlowUrl }) })
+          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => lookupResult() })
           .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ links: { next_offer: offerUrlBase } }) })
           .mockResolvedValueOnce({ ok: false, status: 500, statusText: "Server Error", url: offerUrlBase, json: jest.fn() });
         api.fetchFunction = fetchFunction;
@@ -595,7 +617,7 @@ describe("api", () => {
         const api = createApi();
         api.shopApi.buyerIdentity.email = { current: "Jane.Doe+Promo@Gmail.com" };
         api.fetchFunction = jest.fn()
-          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ flow_url: createdFlowUrl }) })
+          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => lookupResult() })
           .mockResolvedValueOnce({ ok: false, status: 500, statusText: "Server Error", url: createdFlowUrl, json: jest.fn() });
 
         const result = await api.getInitialOffer("order_confirmation");

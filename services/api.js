@@ -438,12 +438,14 @@ export default class Api {
       return value ? "t" : "f";
     };
 
-    PRIVACY_CATEGORIES.forEach(([suffix, category]) => {
-      url.searchParams.set(`vc${suffix}`, flag(privacy.visitorConsent?.[category]));
-      url.searchParams.set(`al${suffix}`, flag(privacy.allowedProcessing?.[category]));
-    });
-    url.searchParams.set("sdr", flag(privacy.saleOfDataRegion));
-    url.searchParams.set("ssb", flag(privacy.shouldShowBanner));
+    const params = PRIVACY_CATEGORIES.flatMap(([suffix, category]) => [
+      [`vc${suffix}`, flag(privacy.visitorConsent?.[category])],
+      [`al${suffix}`, flag(privacy.allowedProcessing?.[category])],
+    ]);
+    params.push(["sdr", flag(privacy.saleOfDataRegion)], ["ssb", flag(privacy.shouldShowBanner)]);
+
+    // Set only once every flag has been read, so a read that throws sends none of them instead of a partial set.
+    params.forEach(([key, value]) => url.searchParams.set(key, value));
   }
 
   /**

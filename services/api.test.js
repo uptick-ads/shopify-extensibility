@@ -707,6 +707,20 @@ describe("api", () => {
         expect(api.captureException).toHaveBeenCalledWith(new Error("No access"), { extra: { message: "Unable to get customer privacy information" } });
       });
 
+      test("sends none when a flag read partway through throws", async () => {
+        const api = createApi();
+        const privacy = customerPrivacy();
+        Object.defineProperty(privacy.current, "shouldShowBanner", { get: () => { throw new Error("No access"); } });
+        api.shopApi.customerPrivacy = privacy;
+        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(1);
+        expect(privacyParams(api.fetchResult.mock.calls[0][0])).toStrictEqual({});
+        expect(api.captureException).toHaveBeenCalledTimes(1);
+      });
+
       test("leaves them off offer requests", async () => {
         const api = createApi();
         api.shopApi.customerPrivacy = customerPrivacy();

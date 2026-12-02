@@ -461,7 +461,7 @@ describe("api", () => {
       const createdFlowUrl = "https://api.uptick.com/v1/places/place-id/flows/new?placement=order_confirmation";
 
       // The first request resolves the place and hands back the flow_url that creates the flow, plus what to send with it.
-      const lookupResult = (options = { send_email_hashes: true }) => ({ flow_url: createdFlowUrl, options });
+      const lookupResult = (options = { include_identifiers: true }) => ({ flow_url: createdFlowUrl, options });
 
       const flowRequest = async (email, { integrationId = null, lookup = lookupResult() } = {}) => {
         const api = createApi(true, { integrationId });
@@ -502,10 +502,10 @@ describe("api", () => {
       });
 
       test.each([
-        ["the lookup says not to", { send_email_hashes: false }],
+        ["the lookup says not to", { include_identifiers: false }],
         ["the lookup has no options", undefined],
         ["the lookup options are empty", {}],
-        ["the flag isn't a boolean", { send_email_hashes: "true" }],
+        ["the flag isn't a boolean", { include_identifiers: "true" }],
       ])("sends no body and never reads the email when %s", async (_name, options) => {
         const api = createApi();
         const readEmail = jest.fn(() => "jane@example.com");

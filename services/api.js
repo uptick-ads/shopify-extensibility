@@ -124,7 +124,7 @@ export default class Api {
         const flowUrl = this.flow.flow_url;
         // Body fields go on the request that creates the flow, and only when the /shopify lookup asks for them.
         // A host that passes an integration id skips that lookup, so it never sends them.
-        const body = shopLookup && this.flow.options?.send_email_hashes === true ? this.flowRequestBody() : null;
+        const body = shopLookup && this.flow.options?.include_identifiers === true ? this.flowRequestBody() : null;
         const flowOptions = body == null ? { setLoader: this.noop } : { method: "POST", setLoader: this.noop, body };
         const [redirectFlow, redirectFlowContext] = await this.fetchResult(flowUrl, flowOptions);
         this.flow = redirectFlow;

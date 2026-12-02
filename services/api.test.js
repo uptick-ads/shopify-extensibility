@@ -632,6 +632,96 @@ describe("api", () => {
       });
     });
 
+    describe("privacy params", () => {
+      const privacyKeys = ["vca", "ala", "vcm", "alm", "vcp", "alp", "vcs", "als", "sdr", "ssb"];
+
+      const customerPrivacy = (overrides = {}) => ({
+        current: {
+          visitorConsent: { analytics: true, marketing: false, preferences: undefined },
+          allowedProcessing: { analytics: true, marketing: true, preferences: false, saleOfData: true },
+          saleOfDataRegion: false,
+          shouldShowBanner: true,
+          ...overrides,
+        },
+      });
+
+      const privacyParams = (url) => {
+        const params = new URL(url).searchParams;
+        return Object.fromEntries(privacyKeys.filter((key) => params.has(key)).map((key) => [key, params.get(key)]));
+      };
+
+      const flowPrivacyParams = async (privacy, { integrationId = null } = {}) => {
+        const api = createApi(true, { integrationId });
+        api.shopApi.customerPrivacy = privacy;
+        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        return { api, params: privacyParams(api.fetchResult.mock.calls[0][0]) };
+      };
+
+      test("sends each flag as t, f, or u when the shopper hasn't decided", async () => {
+        const { api, params } = await flowPrivacyParams(customerPrivacy());
+
+        expect(params).toStrictEqual({
+          vca: "t", vcm: "f", vcp: "u", vcs: "u",
+          ala: "t", alm: "t", alp: "f", als: "t",
+          sdr: "f", ssb: "t",
+        });
+        expect(api.captureException).toHaveBeenCalledTimes(0);
+      });
+
+      test("sends them for a host with an integration id too", async () => {
+        const { params } = await flowPrivacyParams(customerPrivacy(), { integrationId: "place-id" });
+
+        expect(Object.keys(params)).toHaveLength(privacyKeys.length);
+      });
+
+      test("sends u for anything Shopify leaves out", async () => {
+        const { params } = await flowPrivacyParams({ current: {} });
+
+        expect(params).toStrictEqual(Object.fromEntries(privacyKeys.map((key) => [key, "u"])));
+      });
+
+      test.each([
+        [undefined],
+        [{}],
+        [{ current: null }],
+      ])("sends none when customer privacy is %p", async (privacy) => {
+        const { api, params } = await flowPrivacyParams(privacy);
+
+        expect(params).toStrictEqual({});
+        expect(api.captureException).toHaveBeenCalledTimes(0);
+      });
+
+      test("still requests the flow when reading customer privacy throws", async () => {
+        const api = createApi();
+        Object.defineProperty(api.shopApi, "customerPrivacy", { get: () => { throw new Error("No access"); } });
+        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(1);
+        expect(privacyParams(api.fetchResult.mock.calls[0][0])).toStrictEqual({});
+        expect(api.captureException).toHaveBeenCalledTimes(1);
+        expect(api.captureException).toHaveBeenCalledWith(new Error("No access"), { extra: { message: "Unable to get customer privacy information" } });
+      });
+
+      test("leaves them off offer requests", async () => {
+        const api = createApi();
+        api.shopApi.customerPrivacy = customerPrivacy();
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([{ links: { next_offer: offerUrlBase } }, {}])
+          .mockResolvedValueOnce([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(Object.keys(privacyParams(api.fetchResult.mock.calls[0][0]))).toHaveLength(privacyKeys.length);
+        expect(privacyParams(api.fetchResult.mock.calls[1][0])).toStrictEqual({});
+      });
+    });
+
     describe("discount param", () => {
       const flowDiscountParam = async (discountApi) => {
         const api = createApi();

@@ -460,12 +460,14 @@ describe("api", () => {
 
       const createdFlowUrl = "https://api.uptick.com/v1/places/place-id/flows/new?placement=order_confirmation";
 
-      // The first request resolves the place and hands back the flow_url that creates the flow.
-      const flowRequest = async (email, { integrationId = null } = {}) => {
+      // The first request resolves the place and hands back the flow_url that creates the flow, plus what to send with it.
+      const lookupResult = (options = { include_identifiers: true }) => ({ flow_url: createdFlowUrl, options });
+
+      const flowRequest = async (email, { integrationId = null, lookup = lookupResult() } = {}) => {
         const api = createApi(true, { integrationId });
         api.shopApi.buyerIdentity.email = { current: email };
         api.fetchResult = jest.fn()
-          .mockResolvedValueOnce([{ flow_url: createdFlowUrl }, {}])
+          .mockResolvedValueOnce([lookup, {}])
           .mockResolvedValueOnce([null, {}]);
 
         await api.getInitialOffer("order_confirmation");
@@ -499,23 +501,47 @@ describe("api", () => {
         expect(Object.fromEntries(createOptions.body)).toStrictEqual({ email_sha256: exampleCanonical, email_sha256_basic: exampleBasic });
       });
 
-      test("asks a host with an integration id for the flow_url so the body isn't lost to a redirect", async () => {
-        const { api, url, options, createUrl, createOptions } = await flowRequest("jane@example.com", { integrationId: "place-id" });
+      test.each([
+        ["the lookup says not to", { include_identifiers: false }],
+        ["the lookup has no options", undefined],
+        ["the lookup options are empty", {}],
+        ["the flag isn't a boolean", { include_identifiers: "true" }],
+      ])("sends no body and never reads the email when %s", async (_name, options) => {
+        const api = createApi();
+        const readEmail = jest.fn(() => "jane@example.com");
+        Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => ({ get current() { return readEmail(); } }) });
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([{ flow_url: createdFlowUrl, options }, {}])
+          .mockResolvedValueOnce([null, {}]);
 
-        const expectedUrl = new URL(generateFlowURL(api, "order_confirmation", "place-id"));
-        expectedUrl.searchParams.set("no_redirect", "1");
-        expect(url).toBe(expectedUrl.toString());
-        expect(options).toStrictEqual({ setLoader: api.noop });
-        expect(createUrl).toBe(createdFlowUrl);
-        expect(createOptions.method).toBe("POST");
-        expect(createOptions.body.has("email_sha256")).toBe(true);
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(api.fetchResult.mock.calls[1]).toStrictEqual([createdFlowUrl, { setLoader: api.noop }]);
+        expect(readEmail).toHaveBeenCalledTimes(0);
       });
 
-      test("leaves a host with an integration id on the redirect when there is no body", async () => {
-        const { api, url, createOptions } = await flowRequest(undefined, { integrationId: "place-id" });
+      test("sends no body for a host with an integration id, which skips the shop lookup", async () => {
+        const { api, url, options, createUrl, createOptions } = await flowRequest("jane@example.com", { integrationId: "place-id" });
 
         expect(url).toBe(generateFlowURL(api, "order_confirmation", "place-id"));
+        expect(options).toStrictEqual({ setLoader: api.noop });
+        expect(createUrl).toBe(createdFlowUrl);
         expect(createOptions).toStrictEqual({ setLoader: api.noop });
+      });
+
+      test("never reads the email for a host with an integration id", async () => {
+        const api = createApi(true, { integrationId: "place-id" });
+        const readEmail = jest.fn(() => "jane@example.com");
+        Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => ({ get current() { return readEmail(); } }) });
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([lookupResult(), {}])
+          .mockResolvedValueOnce([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(readEmail).toHaveBeenCalledTimes(0);
       });
 
       test.each([
@@ -534,12 +560,14 @@ describe("api", () => {
       test("stays a GET when reading the email throws, and reports nothing from the error", async () => {
         const api = createApi();
         Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => { throw new Error("Unable to read jane@example.com"); } });
-        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([lookupResult(), {}])
+          .mockResolvedValueOnce([null, {}]);
 
         await api.getInitialOffer("order_confirmation");
 
-        expect(api.fetchResult).toHaveBeenCalledTimes(1);
-        expect(api.fetchResult.mock.calls[0][1]).toStrictEqual({ setLoader: api.noop });
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(api.fetchResult.mock.calls[1]).toStrictEqual([createdFlowUrl, { setLoader: api.noop }]);
         expect(api.captureException).toHaveBeenCalledTimes(1);
         expect(api.captureException).toHaveBeenCalledWith(new Error("Unable to build flow request body"));
         expect(api.captureException.mock.calls[0][0].message).toBe("Unable to build flow request body");
@@ -563,7 +591,7 @@ describe("api", () => {
         const api = createApi();
         api.shopApi.buyerIdentity.email = { current: email };
         const fetchFunction = jest.fn()
-          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ flow_url: createdFlowUrl }) })
+          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => lookupResult() })
           .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ links: { next_offer: offerUrlBase } }) })
           .mockResolvedValueOnce({ ok: false, status: 500, statusText: "Server Error", url: offerUrlBase, json: jest.fn() });
         api.fetchFunction = fetchFunction;
@@ -589,7 +617,7 @@ describe("api", () => {
         const api = createApi();
         api.shopApi.buyerIdentity.email = { current: "Jane.Doe+Promo@Gmail.com" };
         api.fetchFunction = jest.fn()
-          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ flow_url: createdFlowUrl }) })
+          .mockResolvedValueOnce({ ok: true, status: 200, json: async () => lookupResult() })
           .mockResolvedValueOnce({ ok: false, status: 500, statusText: "Server Error", url: createdFlowUrl, json: jest.fn() });
 
         const result = await api.getInitialOffer("order_confirmation");
@@ -601,6 +629,110 @@ describe("api", () => {
         expect(reported).not.toContain(gmailCanonical);
         expect(reported).not.toContain(gmailBasic);
         expect(reported).not.toContain("Promo");
+      });
+    });
+
+    describe("privacy params", () => {
+      const privacyKeys = ["vca", "ala", "vcm", "alm", "vcp", "alp", "vcs", "als", "sdr", "ssb"];
+
+      const customerPrivacy = (overrides = {}) => ({
+        current: {
+          visitorConsent: { analytics: true, marketing: false, preferences: undefined },
+          allowedProcessing: { analytics: true, marketing: true, preferences: false, saleOfData: true },
+          saleOfDataRegion: false,
+          shouldShowBanner: true,
+          ...overrides,
+        },
+      });
+
+      const privacyParams = (url) => {
+        const params = new URL(url).searchParams;
+        return Object.fromEntries(privacyKeys.filter((key) => params.has(key)).map((key) => [key, params.get(key)]));
+      };
+
+      const flowPrivacyParams = async (privacy, { integrationId = null } = {}) => {
+        const api = createApi(true, { integrationId });
+        api.shopApi.customerPrivacy = privacy;
+        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        return { api, params: privacyParams(api.fetchResult.mock.calls[0][0]) };
+      };
+
+      test("sends each flag as t, f, or u when the shopper hasn't decided", async () => {
+        const { api, params } = await flowPrivacyParams(customerPrivacy());
+
+        expect(params).toStrictEqual({
+          vca: "t", vcm: "f", vcp: "u", vcs: "u",
+          ala: "t", alm: "t", alp: "f", als: "t",
+          sdr: "f", ssb: "t",
+        });
+        expect(api.captureException).toHaveBeenCalledTimes(0);
+      });
+
+      test("sends them for a host with an integration id too", async () => {
+        const { params } = await flowPrivacyParams(customerPrivacy(), { integrationId: "place-id" });
+
+        expect(Object.keys(params)).toHaveLength(privacyKeys.length);
+      });
+
+      test("sends u for anything Shopify leaves out", async () => {
+        const { params } = await flowPrivacyParams({ current: {} });
+
+        expect(params).toStrictEqual(Object.fromEntries(privacyKeys.map((key) => [key, "u"])));
+      });
+
+      test.each([
+        [undefined],
+        [{}],
+        [{ current: null }],
+      ])("sends none when customer privacy is %p", async (privacy) => {
+        const { api, params } = await flowPrivacyParams(privacy);
+
+        expect(params).toStrictEqual({});
+        expect(api.captureException).toHaveBeenCalledTimes(0);
+      });
+
+      test("still requests the flow when reading customer privacy throws", async () => {
+        const api = createApi();
+        Object.defineProperty(api.shopApi, "customerPrivacy", { get: () => { throw new Error("No access"); } });
+        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(1);
+        expect(privacyParams(api.fetchResult.mock.calls[0][0])).toStrictEqual({});
+        expect(api.captureException).toHaveBeenCalledTimes(1);
+        expect(api.captureException).toHaveBeenCalledWith(new Error("No access"), { extra: { message: "Unable to get customer privacy information" } });
+      });
+
+      test("sends none when a flag read partway through throws", async () => {
+        const api = createApi();
+        const privacy = customerPrivacy();
+        Object.defineProperty(privacy.current, "shouldShowBanner", { get: () => { throw new Error("No access"); } });
+        api.shopApi.customerPrivacy = privacy;
+        api.fetchResult = jest.fn().mockResolvedValue([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(1);
+        expect(privacyParams(api.fetchResult.mock.calls[0][0])).toStrictEqual({});
+        expect(api.captureException).toHaveBeenCalledTimes(1);
+      });
+
+      test("leaves them off offer requests", async () => {
+        const api = createApi();
+        api.shopApi.customerPrivacy = customerPrivacy();
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([{ links: { next_offer: offerUrlBase } }, {}])
+          .mockResolvedValueOnce([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(2);
+        expect(Object.keys(privacyParams(api.fetchResult.mock.calls[0][0]))).toHaveLength(privacyKeys.length);
+        expect(privacyParams(api.fetchResult.mock.calls[1][0])).toStrictEqual({});
       });
     });
 

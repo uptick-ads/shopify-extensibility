@@ -13,6 +13,8 @@ const OFFER_VIEWED_CAPTURE_SAMPLE_RATE = 0.1;
 const FETCH_TIMEOUT_MS = 8000;
 const INTEGRATION_TYPE = "shopify_extensibility";
 const INTEGRATION_VERSION = "1.2.0";
+// Suffix of each customer privacy query param, and the Shopify category it reports.
+const PRIVACY_CATEGORIES = [["a", "analytics"], ["m", "marketing"], ["p", "preferences"], ["s", "saleOfData"]];
 const EXPECTED_EMPTY_RESULT_HTTP_STATUSES = new Set([403, 410, 422]);
 const EXPECTED_EMPTY_RESULT_ERROR_CODES = new Set([
   "placement_disabled",
@@ -97,6 +99,13 @@ export default class Api {
         this.captureException(error, { extra: { message: "Unable to get shop api information" } });
       }
 
+      // Sent when the flow is created only, not with every offer. Best-effort like the params above.
+      try {
+        this.addPrivacyParams(url);
+      } catch (error) {
+        this.captureException(error, { extra: { message: "Unable to get customer privacy information" } });
+      }
+
       // Pass editor context if present (theme/checkout editor preview)
       if (this.shopApi?.extension?.editor) {
         // await new Promise(resolve => setTimeout(resolve, 100000));
@@ -107,18 +116,12 @@ export default class Api {
       this.addOptionsToUrl(url);
 
       // Avoid CORS redirect issues in Safari for the /shopify endpoint
-      if (this.flowURL.endsWith("/places/flows/shopify")) {
+      const shopLookup = this.flowURL.endsWith("/places/flows/shopify");
+      if (shopLookup) {
         url.searchParams.set("no_redirect", "1");
       }
 
       this.setLoading(true);
-      // Body fields go on the request that creates the flow, which is the flow_url the first request hands back.
-      // Asking for no_redirect makes every host get that flow_url, since a followed redirect would drop the body.
-      const body = await this.flowRequestBody();
-      if (body != null) {
-        url.searchParams.set("no_redirect", "1");
-      }
-
       const [flow, flowContext] = await this.fetchResult(url.toString(), { setLoader: this.noop });
       this.flow = flow;
       if (this.handleFetchResultContext(flowContext)) {
@@ -128,6 +131,9 @@ export default class Api {
       // Handle no_redirect response — follow flow_url if present
       if (isPresent(this.flow?.flow_url)) {
         const flowUrl = this.flow.flow_url;
+        // Body fields go on the request that creates the flow, and only when the /shopify lookup asks for them.
+        // A host that passes an integration id skips that lookup, so it never sends them.
+        const body = shopLookup && this.flow.options?.include_identifiers === true ? this.flowRequestBody() : null;
         const flowOptions = body == null ? { setLoader: this.noop } : { method: "POST", setLoader: this.noop, body };
         const [redirectFlow, redirectFlowContext] = await this.fetchResult(flowUrl, flowOptions);
         this.flow = redirectFlow;
@@ -415,10 +421,38 @@ export default class Api {
   }
 
   /**
+   * @private Adds the shopper's privacy flags from Shopify, one short param each, with t, f, or u for a flag that isn't set.
+   * vc* is what the shopper chose and al* is what Shopify allows right now, each for analytics, marketing, preferences and sale of data.
+   * sdr is whether the region requires a sale of data opt-out, and ssb is whether a consent banner should show.
+   */
+  addPrivacyParams(url) {
+    const privacy = this.shopApi?.customerPrivacy?.current;
+    if (privacy == null) {
+      return;
+    }
+
+    const flag = (value) => {
+      if (typeof value !== "boolean") {
+        return "u";
+      }
+      return value ? "t" : "f";
+    };
+
+    const params = PRIVACY_CATEGORIES.flatMap(([suffix, category]) => [
+      [`vc${suffix}`, flag(privacy.visitorConsent?.[category])],
+      [`al${suffix}`, flag(privacy.allowedProcessing?.[category])],
+    ]);
+    params.push(["sdr", flag(privacy.saleOfDataRegion)], ["ssb", flag(privacy.shouldShowBanner)]);
+
+    // Set only once every flag has been read, so a read that throws sends none of them instead of a partial set.
+    params.forEach(([key, value]) => url.searchParams.set(key, value));
+  }
+
+  /**
    * @private Builds the form body for the flow request, or null when there is nothing to send in one.
    * Hashes of the buyer's email go here and never in a URL, and the email itself is never sent.
    */
-  async flowRequestBody() {
+  flowRequestBody() {
     // Best-effort: reading protected customer data can throw, and the flow must still be created without it.
     try {
       const hashes = emailHashes(this.shopApi?.buyerIdentity?.email?.current);

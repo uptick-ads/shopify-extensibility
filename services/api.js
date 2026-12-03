@@ -13,6 +13,8 @@ const OFFER_VIEWED_CAPTURE_SAMPLE_RATE = 0.1;
 const FETCH_TIMEOUT_MS = 8000;
 const INTEGRATION_TYPE = "shopify_extensibility";
 const INTEGRATION_VERSION = "1.2.0";
+// Suffix of each customer privacy query param, and the Shopify category it reports.
+const PRIVACY_CATEGORIES = [["a", "analytics"], ["m", "marketing"], ["p", "preferences"], ["s", "saleOfData"]];
 const EXPECTED_EMPTY_RESULT_HTTP_STATUSES = new Set([403, 410, 422]);
 const EXPECTED_EMPTY_RESULT_ERROR_CODES = new Set([
   "placement_disabled",
@@ -95,6 +97,13 @@ export default class Api {
         this.addShopApiParams(url);
       } catch (error) {
         this.captureException(error, { extra: { message: "Unable to get shop api information" } });
+      }
+
+      // Sent when the flow is created only, not with every offer. Best-effort like the params above.
+      try {
+        this.addPrivacyParams(url);
+      } catch (error) {
+        this.captureException(error, { extra: { message: "Unable to get customer privacy information" } });
       }
 
       // Pass editor context if present (theme/checkout editor preview)
@@ -409,6 +418,34 @@ export default class Api {
     this.addParam(url, this.shopApi?.extension?.target, "shop_target");
     this.addParam(url, this.shopApi?.extension?.version, "shop_script_version");
     this.addParam(url, this.shopApi?.extension?.apiVersion, "shop_api_version");
+  }
+
+  /**
+   * @private Adds the shopper's privacy flags from Shopify, one short param each, with t, f, or u for a flag that isn't set.
+   * vc* is what the shopper chose and al* is what Shopify allows right now, each for analytics, marketing, preferences and sale of data.
+   * sdr is whether the region requires a sale of data opt-out, and ssb is whether a consent banner should show.
+   */
+  addPrivacyParams(url) {
+    const privacy = this.shopApi?.customerPrivacy?.current;
+    if (privacy == null) {
+      return;
+    }
+
+    const flag = (value) => {
+      if (typeof value !== "boolean") {
+        return "u";
+      }
+      return value ? "t" : "f";
+    };
+
+    const params = PRIVACY_CATEGORIES.flatMap(([suffix, category]) => [
+      [`vc${suffix}`, flag(privacy.visitorConsent?.[category])],
+      [`al${suffix}`, flag(privacy.allowedProcessing?.[category])],
+    ]);
+    params.push(["sdr", flag(privacy.saleOfDataRegion)], ["ssb", flag(privacy.shouldShowBanner)]);
+
+    // Set only once every flag has been read, so a read that throws sends none of them instead of a partial set.
+    params.forEach(([key, value]) => url.searchParams.set(key, value));
   }
 
   /**

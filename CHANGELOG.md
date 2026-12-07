@@ -1,5 +1,10 @@
 # Changelog
 
+## [2026.12.7+1] - 2026-12-07
+
+### 🔧 Miscellaneous
+- Update ESLint, eslint-react, Babel and the Slack release action, and patch cross-spawn, minimatch and ws advisories
+
 ## [2026.12.3+1] - 2026-12-03
 
 ### 🚀 Added

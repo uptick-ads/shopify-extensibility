@@ -1,5 +1,11 @@
 # Changelog
 
+## [2026.12.7+2] - 2026-12-07
+
+### Chore
+- *(deps)* Bump the release-actions group across 1 directory with 2 updates
+- *(deps-dev)* Bump the lint-toolchain group across 1 directory with 3 updates
+
 ## [2026.12.7+1] - 2026-12-07
 
 ### 🔧 Miscellaneous

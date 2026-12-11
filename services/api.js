@@ -408,7 +408,9 @@ export default class Api {
     this.addParam(url, this.orderHasDiscount(), "discount");
 
     // Customer information
-    this.addParam(url, this.shopApi?.buyerIdentity?.customer?.current?.id, "customer_id");
+    if (this.canSendShopperIdentifiers()) {
+      this.addParam(url, this.shopApi?.buyerIdentity?.customer?.current?.id, "customer_id");
+    }
 
     // Address information (may fail if shop doesn't have access)
     this.addParam(url, this.shopApi?.shippingAddress?.current?.firstName || this.shopApi?.billingAddress?.current?.firstName, "first_name");
@@ -418,6 +420,23 @@ export default class Api {
     this.addParam(url, this.shopApi?.extension?.target, "shop_target");
     this.addParam(url, this.shopApi?.extension?.version, "shop_script_version");
     this.addParam(url, this.shopApi?.extension?.apiVersion, "shop_api_version");
+    this.addParam(url, this.extensionCapabilities(), "shop_capabilities");
+  }
+
+  /**
+   * @private Returns the extension's capabilities joined with commas, or undefined when they can't be read.
+   * The platform checks them before sending a node that needs one, such as a sheet. An empty list joins to "", which addParam skips.
+   */
+  extensionCapabilities() {
+    // Caught here like orderHasDiscount, so a failure is reported on its own and the params and options after it are still sent.
+    try {
+      const capabilities = this.shopApi?.extension?.capabilities;
+      const list = capabilities?.value ?? capabilities?.current;
+      return Array.isArray(list) ? list.join(",") : undefined;
+    } catch (error) {
+      this.captureException(error, { extra: { message: "Unable to read extension capabilities" } });
+      return undefined;
+    }
   }
 
   /**
@@ -449,10 +468,28 @@ export default class Api {
   }
 
   /**
+   * @private Whether customer_id and the email hashes may be sent, which needs Shopify to allow both marketing and the sale of data.
+   * Anything short of an explicit true for both withholds them, and the offer is still requested without them.
+   */
+  canSendShopperIdentifiers() {
+    try {
+      const allowed = this.shopApi?.customerPrivacy?.current?.allowedProcessing;
+      return allowed?.marketing === true && allowed?.saleOfData === true;
+    } catch {
+      // Not reported here: this runs on every request, and addPrivacyParams already reports a read that throws on the flow request.
+      return false;
+    }
+  }
+
+  /**
    * @private Builds the form body for the flow request, or null when there is nothing to send in one.
    * Hashes of the buyer's email go here and never in a URL, and the email itself is never sent.
    */
   flowRequestBody() {
+    if (!this.canSendShopperIdentifiers()) {
+      return null;
+    }
+
     // Best-effort: reading protected customer data can throw, and the flow must still be created without it.
     try {
       const hashes = emailHashes(this.shopApi?.buyerIdentity?.email?.current);

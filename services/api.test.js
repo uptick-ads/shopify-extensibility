@@ -144,10 +144,24 @@ function createApi(includeShopApi = true, { integrationId = null, includeShippin
         }
       }
     },
+    // Allows marketing and the sale of data, so customer_id and the email hashes are sent by default.
+    customerPrivacy: {
+      current: {
+        allowedProcessing: {
+          analytics: true,
+          marketing: true,
+          preferences: true,
+          saleOfData: true
+        }
+      }
+    },
     extension: {
       target: "thank-you.block",
       version: "uptick_58",
-      apiVersion: "1.1.1"
+      apiVersion: "1.1.1",
+      capabilities: {
+        value: ["api_access", "network_access", "collect_buyer_consent.customer_privacy"]
+      }
     }
   };
 
@@ -170,6 +184,34 @@ function createApi(includeShopApi = true, { integrationId = null, includeShippin
     setLoading: jest.fn((x) => x)
   });
   return api;
+}
+
+// Mirrors the rule in the api: customer_id is sent only when Shopify allows both marketing and the sale of data.
+function sendsShopperIdentifiers(api) {
+  const allowed = api.shopApi?.customerPrivacy?.current?.allowedProcessing;
+  return allowed?.marketing === true && allowed?.saleOfData === true;
+}
+
+// Mirrors addPrivacyParams, which sends the flags on the flow request only.
+function addExpectedPrivacyParams(url, api) {
+  const privacy = api.shopApi?.customerPrivacy?.current;
+  if (privacy == null) {
+    return;
+  }
+
+  const flag = (value) => {
+    if (typeof value !== "boolean") {
+      return "u";
+    }
+    return value ? "t" : "f";
+  };
+
+  [["a", "analytics"], ["m", "marketing"], ["p", "preferences"], ["s", "saleOfData"]].forEach(([suffix, category]) => {
+    url.searchParams.set(`vc${suffix}`, flag(privacy.visitorConsent?.[category]));
+    url.searchParams.set(`al${suffix}`, flag(privacy.allowedProcessing?.[category]));
+  });
+  url.searchParams.set("sdr", flag(privacy.saleOfDataRegion));
+  url.searchParams.set("ssb", flag(privacy.shouldShowBanner));
 }
 
 function addExpectedShopApiParams(url, api) {
@@ -202,7 +244,7 @@ function addExpectedShopApiParams(url, api) {
     url.searchParams.set("shipping_price", api.shopApi.cost.totalShippingAmount.current.amount);
   }
 
-  if (api.shopApi?.buyerIdentity?.customer?.current?.id != null) {
+  if (sendsShopperIdentifiers(api) && api.shopApi?.buyerIdentity?.customer?.current?.id != null) {
     url.searchParams.set("customer_id", api.shopApi.buyerIdentity.customer.current.id);
   }
 
@@ -229,6 +271,11 @@ function addExpectedShopApiParams(url, api) {
   if (api.shopApi?.extension?.apiVersion != null) {
     url.searchParams.set("shop_api_version", api.shopApi.extension.apiVersion);
   }
+
+  const capabilities = api.shopApi?.extension?.capabilities?.value ?? api.shopApi?.extension?.capabilities?.current;
+  if (capabilities?.length > 0) {
+    url.searchParams.set("shop_capabilities", capabilities.join(","));
+  }
 }
 
 function generateFlowURL(api, placement, integrationID = null) {
@@ -241,6 +288,7 @@ function generateFlowURL(api, placement, integrationID = null) {
   const url = new URL(api.flowURL);
   url.searchParams.set("placement", placement);
   addExpectedShopApiParams(url, api);
+  addExpectedPrivacyParams(url, api);
 
   if (integrationID == null) {
     url.searchParams.set("no_redirect", "1");
@@ -734,6 +782,104 @@ describe("api", () => {
         expect(Object.keys(privacyParams(api.fetchResult.mock.calls[0][0]))).toHaveLength(privacyKeys.length);
         expect(privacyParams(api.fetchResult.mock.calls[1][0])).toStrictEqual({});
       });
+
+      describe("shopper identifiers", () => {
+        const createdFlowUrl = "https://api.uptick.com/v1/places/place-id/flows/new?placement=order_confirmation";
+        const offerPath = new URL(offerUrlBase).pathname;
+
+        // Runs the shop lookup, the flow-creating request, the first offer and a next offer, and returns every request.
+        const shopperRequests = async (applyPrivacy) => {
+          const api = createApi();
+          const readEmail = jest.fn(() => "jane@example.com");
+          Object.defineProperty(api.shopApi.buyerIdentity, "email", { get: () => ({ get current() { return readEmail(); } }) });
+          applyPrivacy(api.shopApi);
+          api.fetchResult = jest.fn()
+            .mockResolvedValueOnce([{ flow_url: createdFlowUrl, options: { include_identifiers: true } }, {}])
+            .mockResolvedValueOnce([{ links: { next_offer: offerUrlBase } }, {}])
+            .mockResolvedValue([null, {}]);
+
+          await api.getInitialOffer("order_confirmation");
+          await api.getNextOffer(offerUrlBase);
+
+          expect(api.fetchResult).toHaveBeenCalledTimes(4);
+          const [lookup, create, offer, nextOffer] = api.fetchResult.mock.calls;
+          expect(create[0]).toBe(createdFlowUrl);
+          expect(new URL(offer[0]).pathname).toBe(offerPath);
+          expect(new URL(nextOffer[0]).pathname).toBe(offerPath);
+          return { api, readEmail, lookup, create, offer, nextOffer };
+        };
+
+        const expectWithheld = ({ api, readEmail, lookup, create, offer, nextOffer }) => {
+          [lookup, offer, nextOffer].forEach(([url]) => {
+            const params = new URL(url).searchParams;
+            expect(params.has("customer_id")).toBe(false);
+            expect(params.get("shop_id")).toBe(api.shopApi.shop.id);
+            expect(params.get("first_name")).toBe(api.shopApi.shippingAddress.current.firstName);
+          });
+          expect(create).toStrictEqual([createdFlowUrl, { setLoader: api.noop }]);
+          expect(readEmail).toHaveBeenCalledTimes(0);
+        };
+
+        test("sends customer_id on every request and posts the email hashes when Shopify allows marketing and the sale of data", async () => {
+          // The shopper's own choice differs from what Shopify allows, and only the allowed flags count.
+          const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = customerPrivacy(); });
+          const { api, readEmail, lookup, create, offer, nextOffer } = requests;
+          const customerId = api.shopApi.buyerIdentity.customer.current.id;
+
+          [lookup, offer, nextOffer].forEach(([url]) => expect(new URL(url).searchParams.get("customer_id")).toBe(customerId));
+          expect(create[1].method).toBe("POST");
+          expect([...create[1].body.keys()]).toStrictEqual(["email_sha256"]);
+          expect(readEmail).toHaveBeenCalledTimes(1);
+          expect(Object.keys(privacyParams(lookup[0]))).toHaveLength(privacyKeys.length);
+          expect(api.captureException).toHaveBeenCalledTimes(0);
+        });
+
+        test.each([
+          ["marketing is false, even with the shopper's consent", { visitorConsent: { marketing: true, saleOfData: true }, allowedProcessing: { marketing: false, saleOfData: true } }],
+          ["sale of data is false", { allowedProcessing: { marketing: true, saleOfData: false } }],
+          ["marketing is undefined", { allowedProcessing: { saleOfData: true } }],
+          ["sale of data is undefined", { allowedProcessing: { marketing: true } }],
+          ["sale of data is the string \"true\"", { allowedProcessing: { marketing: true, saleOfData: "true" } }],
+          ["marketing is 1", { allowedProcessing: { marketing: 1, saleOfData: true } }],
+          ["allowedProcessing is missing", { allowedProcessing: undefined }],
+        ])("withholds the identifiers but still sends the privacy flags when %s", async (_name, overrides) => {
+          const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = customerPrivacy(overrides); });
+
+          expectWithheld(requests);
+          expect(Object.keys(privacyParams(requests.lookup[0]))).toHaveLength(privacyKeys.length);
+          expect(requests.api.captureException).toHaveBeenCalledTimes(0);
+        });
+
+        test.each([
+          [undefined],
+          [{}],
+          [{ current: null }],
+        ])("withholds the identifiers when customer privacy is %p", async (privacy) => {
+          const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = privacy; });
+
+          expectWithheld(requests);
+          expect(privacyParams(requests.lookup[0])).toStrictEqual({});
+          expect(requests.api.captureException).toHaveBeenCalledTimes(0);
+        });
+
+        test.each([
+          ["customer privacy", (shopApi) => {
+            Object.defineProperty(shopApi, "customerPrivacy", { get: () => { throw new Error("No access"); } });
+          }],
+          ["the marketing flag", (shopApi) => {
+            const privacy = customerPrivacy();
+            Object.defineProperty(privacy.current.allowedProcessing, "marketing", { get: () => { throw new Error("No access"); } });
+            shopApi.customerPrivacy = privacy;
+          }],
+        ])("withholds the identifiers when reading %s throws, and reports it once from the flow request", async (_name, applyPrivacy) => {
+          const requests = await shopperRequests(applyPrivacy);
+
+          expectWithheld(requests);
+          expect(privacyParams(requests.lookup[0])).toStrictEqual({});
+          expect(requests.api.captureException).toHaveBeenCalledTimes(1);
+          expect(requests.api.captureException).toHaveBeenCalledWith(new Error("No access"), { extra: { message: "Unable to get customer privacy information" } });
+        });
+      });
     });
 
     describe("discount param", () => {
@@ -780,6 +926,91 @@ describe("api", () => {
         expect(url.searchParams.get("customer_id")).toBe(String(api.shopApi.buyerIdentity.customer.current.id));
         expect(url.searchParams.get("zip")).toBe(api.shopApi.shippingAddress.current.zip);
         expect(api.captureException).toHaveBeenCalledWith(expect.any(Error), { extra: { message: "Unable to read order discounts" } });
+      });
+    });
+
+    describe("shop_capabilities param", () => {
+      const capabilityList = ["api_access", "network_access", "collect_buyer_consent.customer_privacy"];
+      const offerPath = new URL(offerUrlBase).pathname;
+
+      // Runs the flow request, the first offer and a next offer, and returns the params of each.
+      const capabilityRequests = async (applyCapabilities) => {
+        const api = createApi();
+        applyCapabilities(api.shopApi);
+        api.fetchResult = jest.fn()
+          .mockResolvedValueOnce([{ links: { next_offer: offerUrlBase } }, {}])
+          .mockResolvedValue([null, {}]);
+
+        await api.getInitialOffer("order_confirmation");
+        await api.getNextOffer(offerUrlBase);
+
+        expect(api.fetchResult).toHaveBeenCalledTimes(3);
+        const urls = api.fetchResult.mock.calls.map(([url]) => new URL(url));
+        expect(urls[0].pathname).toBe(new URL(api.flowURL).pathname);
+        expect(urls[1].pathname).toBe(offerPath);
+        expect(urls[2].pathname).toBe(offerPath);
+        return { api, params: urls.map((url) => url.searchParams) };
+      };
+
+      test.each([
+        ["value", { value: capabilityList }, capabilityList.join(",")],
+        ["current when there is no value", { current: capabilityList }, capabilityList.join(",")],
+        ["value over current", { value: ["network_access", "api_access"], current: capabilityList }, "network_access,api_access"],
+      ])("joins the list from %s on flow and offer requests", async (_name, signal, expected) => {
+        const { api, params } = await capabilityRequests((shopApi) => { shopApi.extension.capabilities = signal; });
+
+        params.forEach((param) => expect(param.get("shop_capabilities")).toBe(expected));
+        expect(api.captureException).toHaveBeenCalledTimes(0);
+      });
+
+      test.each([
+        ["the list is empty", (shopApi) => { shopApi.extension.capabilities = { value: [] }; }],
+        ["capabilities is missing", (shopApi) => { delete shopApi.extension.capabilities; }],
+        ["extension is missing", (shopApi) => { delete shopApi.extension; }],
+        ["the value is not an array", (shopApi) => { shopApi.extension.capabilities = { value: "api_access" }; }],
+        ["the signal is not an object", (shopApi) => { shopApi.extension.capabilities = ["api_access"]; }],
+      ])("is omitted when %s", async (_name, applyCapabilities) => {
+        const { api, params } = await capabilityRequests(applyCapabilities);
+
+        params.forEach((param) => {
+          expect(param.has("shop_capabilities")).toBe(false);
+          expect(param.get("shop_id")).toBe(api.shopApi.shop.id);
+        });
+        expect(api.captureException).toHaveBeenCalledTimes(0);
+      });
+
+      test.each([
+        ["capabilities", (shopApi) => {
+          Object.defineProperty(shopApi.extension, "capabilities", { get: () => { throw new Error("Capabilities unavailable"); } });
+        }],
+        ["the signal value", (shopApi) => {
+          shopApi.extension.capabilities = { get value() { throw new Error("Capabilities unavailable"); } };
+        }],
+      ])("is omitted and reported when reading %s throws, without dropping the other params or the request", async (_name, applyCapabilities) => {
+        const { api, params } = await capabilityRequests(applyCapabilities);
+
+        params.forEach((param) => {
+          expect(param.has("shop_capabilities")).toBe(false);
+          expect(param.get("shop_api_version")).toBe(api.shopApi.extension.apiVersion);
+          expect(param.get("customer_id")).toBe(api.shopApi.buyerIdentity.customer.current.id);
+        });
+        // Once per request, like a discount read that throws.
+        expect(api.captureException).toHaveBeenCalledTimes(3);
+        api.captureException.mock.calls.forEach((call) => {
+          expect(call).toStrictEqual([new Error("Capabilities unavailable"), { extra: { message: "Unable to read extension capabilities" } }]);
+        });
+      });
+
+      test("is still sent when shopper identifiers are withheld", async () => {
+        const { api, params } = await capabilityRequests((shopApi) => {
+          shopApi.customerPrivacy.current.allowedProcessing.marketing = false;
+        });
+
+        params.forEach((param) => {
+          expect(param.get("shop_capabilities")).toBe(capabilityList.join(","));
+          expect(param.has("customer_id")).toBe(false);
+        });
+        expect(api.captureException).toHaveBeenCalledTimes(0);
       });
     });
 

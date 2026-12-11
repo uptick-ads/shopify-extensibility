@@ -407,6 +407,12 @@ export default class Api {
     this.addParam(url, this.shopApi?.cost?.totalShippingAmount?.current?.amount, "shipping_price");
     this.addParam(url, this.orderHasDiscount(), "discount");
 
+    // Extension information, ahead of the customer and address reads so one of those throwing doesn't drop it.
+    this.addParam(url, this.shopApi?.extension?.target, "shop_target");
+    this.addParam(url, this.shopApi?.extension?.version, "shop_script_version");
+    this.addParam(url, this.shopApi?.extension?.apiVersion, "shop_api_version");
+    this.addParam(url, this.extensionCapabilities(), "shop_capabilities");
+
     // Customer information
     if (this.canSendShopperIdentifiers()) {
       this.addParam(url, this.shopApi?.buyerIdentity?.customer?.current?.id, "customer_id");
@@ -416,11 +422,6 @@ export default class Api {
     this.addParam(url, this.shopApi?.shippingAddress?.current?.firstName || this.shopApi?.billingAddress?.current?.firstName, "first_name");
     this.addParam(url, this.shopApi?.shippingAddress?.current?.countryCode || this.shopApi?.billingAddress?.current?.countryCode, "country_code");
     this.addParam(url, this.shopApi?.shippingAddress?.current?.zip || this.shopApi?.billingAddress?.current?.zip, "zip");
-
-    this.addParam(url, this.shopApi?.extension?.target, "shop_target");
-    this.addParam(url, this.shopApi?.extension?.version, "shop_script_version");
-    this.addParam(url, this.shopApi?.extension?.apiVersion, "shop_api_version");
-    this.addParam(url, this.extensionCapabilities(), "shop_capabilities");
   }
 
   /**

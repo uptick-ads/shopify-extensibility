@@ -244,22 +244,6 @@ function addExpectedShopApiParams(url, api) {
     url.searchParams.set("shipping_price", api.shopApi.cost.totalShippingAmount.current.amount);
   }
 
-  if (sendsShopperIdentifiers(api) && api.shopApi?.buyerIdentity?.customer?.current?.id != null) {
-    url.searchParams.set("customer_id", api.shopApi.buyerIdentity.customer.current.id);
-  }
-
-  if (api.shopApi?.shippingAddress != null) {
-    url.searchParams.set("first_name", api.shopApi.shippingAddress.current.firstName);
-    url.searchParams.set("country_code", api.shopApi.shippingAddress.current.countryCode);
-    url.searchParams.set("zip", api.shopApi.shippingAddress.current.zip);
-  }
-
-  if (api.shopApi?.shippingAddress == null && api.shopApi?.billingAddress != null) {
-    url.searchParams.set("first_name", api.shopApi.billingAddress.current.firstName);
-    url.searchParams.set("country_code", api.shopApi.billingAddress.current.countryCode);
-    url.searchParams.set("zip", api.shopApi.billingAddress.current.zip);
-  }
-
   if (api.shopApi?.extension?.target != null) {
     url.searchParams.set("shop_target", api.shopApi.extension.target);
   }
@@ -275,6 +259,22 @@ function addExpectedShopApiParams(url, api) {
   const capabilities = api.shopApi?.extension?.capabilities?.value ?? api.shopApi?.extension?.capabilities?.current;
   if (capabilities?.length > 0) {
     url.searchParams.set("shop_capabilities", capabilities.join(","));
+  }
+
+  if (sendsShopperIdentifiers(api) && api.shopApi?.buyerIdentity?.customer?.current?.id != null) {
+    url.searchParams.set("customer_id", api.shopApi.buyerIdentity.customer.current.id);
+  }
+
+  if (api.shopApi?.shippingAddress != null) {
+    url.searchParams.set("first_name", api.shopApi.shippingAddress.current.firstName);
+    url.searchParams.set("country_code", api.shopApi.shippingAddress.current.countryCode);
+    url.searchParams.set("zip", api.shopApi.shippingAddress.current.zip);
+  }
+
+  if (api.shopApi?.shippingAddress == null && api.shopApi?.billingAddress != null) {
+    url.searchParams.set("first_name", api.shopApi.billingAddress.current.firstName);
+    url.searchParams.set("country_code", api.shopApi.billingAddress.current.countryCode);
+    url.searchParams.set("zip", api.shopApi.billingAddress.current.zip);
   }
 }
 
@@ -1011,6 +1011,27 @@ describe("api", () => {
           expect(param.has("customer_id")).toBe(false);
         });
         expect(api.captureException).toHaveBeenCalledTimes(0);
+      });
+
+      test.each([
+        ["the customer", "buyerIdentity"],
+        ["the shipping address", "shippingAddress"],
+      ])("is still sent, with the other extension params, when reading %s throws", async (_name, property) => {
+        const { api, params } = await capabilityRequests((shopApi) => {
+          Object.defineProperty(shopApi, property, { get: () => { throw new Error("Protected customer data"); } });
+        });
+
+        params.forEach((param) => {
+          expect(param.get("shop_capabilities")).toBe(capabilityList.join(","));
+          expect(param.get("shop_target")).toBe(api.shopApi.extension.target);
+          expect(param.get("shop_script_version")).toBe(api.shopApi.extension.version);
+          expect(param.get("shop_api_version")).toBe(api.shopApi.extension.apiVersion);
+          expect(param.has("zip")).toBe(false);
+        });
+        expect(api.captureException).toHaveBeenCalledTimes(3);
+        api.captureException.mock.calls.forEach((call) => {
+          expect(call).toStrictEqual([new Error("Protected customer data"), { extra: { message: "Unable to get shop api information" } }]);
+        });
       });
     });
 

@@ -13,6 +13,8 @@ const OFFER_VIEWED_CAPTURE_SAMPLE_RATE = 0.1;
 const FETCH_TIMEOUT_MS = 8000;
 const INTEGRATION_TYPE = "shopify_extensibility";
 const INTEGRATION_VERSION = "1.2.0";
+// Shopify only renders a sheet for extensions that declare this capability.
+const CUSTOMER_PRIVACY_CAPABILITY = "collect_buyer_consent.customer_privacy";
 // Suffix of each customer privacy query param, and the Shopify category it reports.
 const PRIVACY_CATEGORIES = [["a", "analytics"], ["m", "marketing"], ["p", "preferences"], ["s", "saleOfData"]];
 const EXPECTED_EMPTY_RESULT_HTTP_STATUSES = new Set([403, 410, 422]);
@@ -411,7 +413,7 @@ export default class Api {
     this.addParam(url, this.shopApi?.extension?.target, "shop_target");
     this.addParam(url, this.shopApi?.extension?.version, "shop_script_version");
     this.addParam(url, this.shopApi?.extension?.apiVersion, "shop_api_version");
-    this.addParam(url, this.extensionCapabilities(), "shop_capabilities");
+    this.addParam(url, this.customerPrivacyCapability(), "cpc");
 
     // Customer information
     if (this.canSendShopperIdentifiers()) {
@@ -425,15 +427,15 @@ export default class Api {
   }
 
   /**
-   * @private Returns the extension's capabilities joined with commas, or undefined when they can't be read.
-   * The platform checks them before sending a node that needs one, such as a sheet. An empty list joins to "", which addParam skips.
+   * @private Returns "t" when the extension has Shopify's customer privacy capability, or undefined when it doesn't or that can't be read.
+   * Shopify only renders a sheet for extensions with it, so the platform checks this flag before sending one. It is left off instead of sent as "f".
    */
-  extensionCapabilities() {
+  customerPrivacyCapability() {
     // Caught here like orderHasDiscount, so a failure is reported on its own and the params and options after it are still sent.
     try {
       const capabilities = this.shopApi?.extension?.capabilities;
       const list = capabilities?.value ?? capabilities?.current;
-      return Array.isArray(list) ? list.join(",") : undefined;
+      return Array.isArray(list) && list.includes(CUSTOMER_PRIVACY_CAPABILITY) ? "t" : undefined;
     } catch (error) {
       this.captureException(error, { extra: { message: "Unable to read extension capabilities" } });
       return undefined;

@@ -257,8 +257,8 @@ function addExpectedShopApiParams(url, api) {
   }
 
   const capabilities = api.shopApi?.extension?.capabilities?.value ?? api.shopApi?.extension?.capabilities?.current;
-  if (capabilities?.length > 0) {
-    url.searchParams.set("shop_capabilities", capabilities.join(","));
+  if (capabilities?.includes("collect_buyer_consent.customer_privacy")) {
+    url.searchParams.set("cpc", "t");
   }
 
   if (sendsShopperIdentifiers(api) && api.shopApi?.buyerIdentity?.customer?.current?.id != null) {
@@ -945,7 +945,7 @@ describe("api", () => {
       });
     });
 
-    describe("shop_capabilities param", () => {
+    describe("cpc param", () => {
       const capabilityList = ["api_access", "network_access", "collect_buyer_consent.customer_privacy"];
       const offerPath = new URL(offerUrlBase).pathname;
 
@@ -969,27 +969,33 @@ describe("api", () => {
       };
 
       test.each([
-        ["value", { value: capabilityList }, capabilityList.join(",")],
-        ["current when there is no value", { current: capabilityList }, capabilityList.join(",")],
-        ["value over current", { value: ["network_access", "api_access"], current: capabilityList }, "network_access,api_access"],
-      ])("joins the list from %s on flow and offer requests", async (_name, signal, expected) => {
+        ["value", { value: capabilityList }],
+        ["current when there is no value", { current: capabilityList }],
+        ["a list with only that capability", { value: ["collect_buyer_consent.customer_privacy"] }],
+      ])("is t on flow and offer requests when the customer privacy capability is in %s", async (_name, signal) => {
         const { api, params } = await capabilityRequests((shopApi) => { shopApi.extension.capabilities = signal; });
 
-        params.forEach((param) => expect(param.get("shop_capabilities")).toBe(expected));
+        params.forEach((param) => {
+          expect(param.get("cpc")).toBe("t");
+          expect(param.has("shop_capabilities")).toBe(false);
+        });
         expect(api.captureException).toHaveBeenCalledTimes(0);
       });
 
       test.each([
+        ["the capability is not in the list", (shopApi) => { shopApi.extension.capabilities = { value: ["api_access", "network_access"] }; }],
+        ["value lacks the capability, even when current has it", (shopApi) => { shopApi.extension.capabilities = { value: ["network_access", "api_access"], current: capabilityList }; }],
+        ["only a similarly named capability is present", (shopApi) => { shopApi.extension.capabilities = { value: ["collect_buyer_consent.sms_marketing"] }; }],
         ["the list is empty", (shopApi) => { shopApi.extension.capabilities = { value: [] }; }],
         ["capabilities is missing", (shopApi) => { delete shopApi.extension.capabilities; }],
         ["extension is missing", (shopApi) => { delete shopApi.extension; }],
-        ["the value is not an array", (shopApi) => { shopApi.extension.capabilities = { value: "api_access" }; }],
-        ["the signal is not an object", (shopApi) => { shopApi.extension.capabilities = ["api_access"]; }],
+        ["the value is not an array", (shopApi) => { shopApi.extension.capabilities = { value: "collect_buyer_consent.customer_privacy" }; }],
+        ["the signal is not an object", (shopApi) => { shopApi.extension.capabilities = ["collect_buyer_consent.customer_privacy"]; }],
       ])("is omitted when %s", async (_name, applyCapabilities) => {
         const { api, params } = await capabilityRequests(applyCapabilities);
 
         params.forEach((param) => {
-          expect(param.has("shop_capabilities")).toBe(false);
+          expect(param.has("cpc")).toBe(false);
           expect(param.get("shop_id")).toBe(api.shopApi.shop.id);
         });
         expect(api.captureException).toHaveBeenCalledTimes(0);
@@ -1006,7 +1012,7 @@ describe("api", () => {
         const { api, params } = await capabilityRequests(applyCapabilities);
 
         params.forEach((param) => {
-          expect(param.has("shop_capabilities")).toBe(false);
+          expect(param.has("cpc")).toBe(false);
           expect(param.get("shop_api_version")).toBe(api.shopApi.extension.apiVersion);
           expect(param.get("customer_id")).toBe(api.shopApi.buyerIdentity.customer.current.id);
         });
@@ -1023,7 +1029,7 @@ describe("api", () => {
         });
 
         params.forEach((param) => {
-          expect(param.get("shop_capabilities")).toBe(capabilityList.join(","));
+          expect(param.get("cpc")).toBe("t");
           expect(param.has("customer_id")).toBe(false);
         });
         expect(api.captureException).toHaveBeenCalledTimes(0);
@@ -1038,7 +1044,7 @@ describe("api", () => {
         });
 
         params.forEach((param) => {
-          expect(param.get("shop_capabilities")).toBe(capabilityList.join(","));
+          expect(param.get("cpc")).toBe("t");
           expect(param.get("shop_target")).toBe(api.shopApi.extension.target);
           expect(param.get("shop_script_version")).toBe(api.shopApi.extension.version);
           expect(param.get("shop_api_version")).toBe(api.shopApi.extension.apiVersion);

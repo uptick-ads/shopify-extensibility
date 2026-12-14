@@ -469,16 +469,17 @@ export default class Api {
   }
 
   /**
-   * @private Whether customer_id and the email hashes may be sent, which needs Shopify to allow both marketing and the sale of data.
-   * Anything short of an explicit true for both withholds them, and the offer is still requested without them.
+   * @private Whether customer_id and the email hashes may be sent.
+   * They are withheld only when Shopify explicitly disallows marketing or the sale of data, and the offer is still requested without them.
+   * A flag that is missing or unreadable is unknown, not a refusal, so the identifiers are still sent.
    */
   canSendShopperIdentifiers() {
     try {
       const allowed = this.shopApi?.customerPrivacy?.current?.allowedProcessing;
-      return allowed?.marketing === true && allowed?.saleOfData === true;
+      return allowed?.marketing !== false && allowed?.saleOfData !== false;
     } catch {
       // Not reported here: this runs on every request, and addPrivacyParams already reports a read that throws on the flow request.
-      return false;
+      return true;
     }
   }
 

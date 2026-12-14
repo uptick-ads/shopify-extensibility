@@ -186,10 +186,10 @@ function createApi(includeShopApi = true, { integrationId = null, includeShippin
   return api;
 }
 
-// Mirrors the rule in the api: customer_id is sent only when Shopify allows both marketing and the sale of data.
+// Mirrors the rule in the api: customer_id is withheld only when Shopify explicitly disallows marketing or the sale of data.
 function sendsShopperIdentifiers(api) {
   const allowed = api.shopApi?.customerPrivacy?.current?.allowedProcessing;
-  return allowed?.marketing === true && allowed?.saleOfData === true;
+  return allowed?.marketing !== false && allowed?.saleOfData !== false;
 }
 
 // Mirrors addPrivacyParams, which sends the flags on the flow request only.
@@ -820,28 +820,29 @@ describe("api", () => {
           expect(readEmail).toHaveBeenCalledTimes(0);
         };
 
-        test("sends customer_id on every request and posts the email hashes when Shopify allows marketing and the sale of data", async () => {
-          // The shopper's own choice differs from what Shopify allows, and only the allowed flags count.
-          const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = customerPrivacy(); });
-          const { api, readEmail, lookup, create, offer, nextOffer } = requests;
+        const expectSent = ({ api, readEmail, lookup, create, offer, nextOffer }) => {
           const customerId = api.shopApi.buyerIdentity.customer.current.id;
-
           [lookup, offer, nextOffer].forEach(([url]) => expect(new URL(url).searchParams.get("customer_id")).toBe(customerId));
           expect(create[1].method).toBe("POST");
           expect([...create[1].body.keys()]).toStrictEqual(["email_sha256"]);
           expect(readEmail).toHaveBeenCalledTimes(1);
-          expect(Object.keys(privacyParams(lookup[0]))).toHaveLength(privacyKeys.length);
-          expect(api.captureException).toHaveBeenCalledTimes(0);
+        };
+
+        test("sends customer_id on every request and posts the email hashes when Shopify allows marketing and the sale of data", async () => {
+          // The shopper's own choice differs from what Shopify allows, and only the allowed flags count.
+          const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = customerPrivacy(); });
+
+          expectSent(requests);
+          expect(Object.keys(privacyParams(requests.lookup[0]))).toHaveLength(privacyKeys.length);
+          expect(requests.api.captureException).toHaveBeenCalledTimes(0);
         });
 
         test.each([
           ["marketing is false, even with the shopper's consent", { visitorConsent: { marketing: true, saleOfData: true }, allowedProcessing: { marketing: false, saleOfData: true } }],
           ["sale of data is false", { allowedProcessing: { marketing: true, saleOfData: false } }],
-          ["marketing is undefined", { allowedProcessing: { saleOfData: true } }],
-          ["sale of data is undefined", { allowedProcessing: { marketing: true } }],
-          ["sale of data is the string \"true\"", { allowedProcessing: { marketing: true, saleOfData: "true" } }],
-          ["marketing is 1", { allowedProcessing: { marketing: 1, saleOfData: true } }],
-          ["allowedProcessing is missing", { allowedProcessing: undefined }],
+          ["both are false", { allowedProcessing: { marketing: false, saleOfData: false } }],
+          ["marketing is false and sale of data is undefined", { allowedProcessing: { marketing: false } }],
+          ["sale of data is false and marketing is undefined", { allowedProcessing: { saleOfData: false } }],
         ])("withholds the identifiers but still sends the privacy flags when %s", async (_name, overrides) => {
           const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = customerPrivacy(overrides); });
 
@@ -850,14 +851,29 @@ describe("api", () => {
           expect(requests.api.captureException).toHaveBeenCalledTimes(0);
         });
 
+        // Only an explicit false withholds: a flag Shopify didn't report is unknown, not a refusal.
+        test.each([
+          ["marketing is undefined", { allowedProcessing: { saleOfData: true } }],
+          ["sale of data is undefined", { allowedProcessing: { marketing: true } }],
+          ["sale of data is the string \"false\"", { allowedProcessing: { marketing: true, saleOfData: "false" } }],
+          ["marketing is 0", { allowedProcessing: { marketing: 0, saleOfData: true } }],
+          ["allowedProcessing is missing", { allowedProcessing: undefined }],
+        ])("sends the identifiers and the privacy flags when %s", async (_name, overrides) => {
+          const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = customerPrivacy(overrides); });
+
+          expectSent(requests);
+          expect(Object.keys(privacyParams(requests.lookup[0]))).toHaveLength(privacyKeys.length);
+          expect(requests.api.captureException).toHaveBeenCalledTimes(0);
+        });
+
         test.each([
           [undefined],
           [{}],
           [{ current: null }],
-        ])("withholds the identifiers when customer privacy is %p", async (privacy) => {
+        ])("sends the identifiers when customer privacy is %p", async (privacy) => {
           const requests = await shopperRequests((shopApi) => { shopApi.customerPrivacy = privacy; });
 
-          expectWithheld(requests);
+          expectSent(requests);
           expect(privacyParams(requests.lookup[0])).toStrictEqual({});
           expect(requests.api.captureException).toHaveBeenCalledTimes(0);
         });
@@ -871,10 +887,10 @@ describe("api", () => {
             Object.defineProperty(privacy.current.allowedProcessing, "marketing", { get: () => { throw new Error("No access"); } });
             shopApi.customerPrivacy = privacy;
           }],
-        ])("withholds the identifiers when reading %s throws, and reports it once from the flow request", async (_name, applyPrivacy) => {
+        ])("sends the identifiers when reading %s throws, and reports it once from the flow request", async (_name, applyPrivacy) => {
           const requests = await shopperRequests(applyPrivacy);
 
-          expectWithheld(requests);
+          expectSent(requests);
           expect(privacyParams(requests.lookup[0])).toStrictEqual({});
           expect(requests.api.captureException).toHaveBeenCalledTimes(1);
           expect(requests.api.captureException).toHaveBeenCalledWith(new Error("No access"), { extra: { message: "Unable to get customer privacy information" } });

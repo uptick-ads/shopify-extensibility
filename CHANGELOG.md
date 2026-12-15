@@ -1,5 +1,10 @@
 # Changelog
 
+## [2026.12.15+1] - 2026-12-15
+
+### 🚀 Added
+- [sc-6438] Withhold shopper identifiers without consent and send the extension's capabilities
+
 ## [2026.12.7+2] - 2026-12-07
 
 ### Chore

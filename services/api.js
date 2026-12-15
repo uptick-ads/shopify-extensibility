@@ -13,6 +13,8 @@ const OFFER_VIEWED_CAPTURE_SAMPLE_RATE = 0.1;
 const FETCH_TIMEOUT_MS = 8000;
 const INTEGRATION_TYPE = "shopify_extensibility";
 const INTEGRATION_VERSION = "1.2.0";
+// Shopify only renders a sheet for extensions that declare this capability.
+const CUSTOMER_PRIVACY_CAPABILITY = "collect_buyer_consent.customer_privacy";
 // Suffix of each customer privacy query param, and the Shopify category it reports.
 const PRIVACY_CATEGORIES = [["a", "analytics"], ["m", "marketing"], ["p", "preferences"], ["s", "saleOfData"]];
 const EXPECTED_EMPTY_RESULT_HTTP_STATUSES = new Set([403, 410, 422]);
@@ -407,17 +409,37 @@ export default class Api {
     this.addParam(url, this.shopApi?.cost?.totalShippingAmount?.current?.amount, "shipping_price");
     this.addParam(url, this.orderHasDiscount(), "discount");
 
+    // Extension information, ahead of the customer and address reads so one of those throwing doesn't drop it.
+    this.addParam(url, this.shopApi?.extension?.target, "shop_target");
+    this.addParam(url, this.shopApi?.extension?.version, "shop_script_version");
+    this.addParam(url, this.shopApi?.extension?.apiVersion, "shop_api_version");
+    this.addParam(url, this.customerPrivacyCapability(), "cpc");
+
     // Customer information
-    this.addParam(url, this.shopApi?.buyerIdentity?.customer?.current?.id, "customer_id");
+    if (this.canSendShopperIdentifiers()) {
+      this.addParam(url, this.shopApi?.buyerIdentity?.customer?.current?.id, "customer_id");
+    }
 
     // Address information (may fail if shop doesn't have access)
     this.addParam(url, this.shopApi?.shippingAddress?.current?.firstName || this.shopApi?.billingAddress?.current?.firstName, "first_name");
     this.addParam(url, this.shopApi?.shippingAddress?.current?.countryCode || this.shopApi?.billingAddress?.current?.countryCode, "country_code");
     this.addParam(url, this.shopApi?.shippingAddress?.current?.zip || this.shopApi?.billingAddress?.current?.zip, "zip");
+  }
 
-    this.addParam(url, this.shopApi?.extension?.target, "shop_target");
-    this.addParam(url, this.shopApi?.extension?.version, "shop_script_version");
-    this.addParam(url, this.shopApi?.extension?.apiVersion, "shop_api_version");
+  /**
+   * @private Returns "t" when the extension has Shopify's customer privacy capability, or undefined when it doesn't or that can't be read.
+   * Shopify only renders a sheet for extensions with it, so the platform checks this flag before sending one. It is left off instead of sent as "f".
+   */
+  customerPrivacyCapability() {
+    // Caught here like orderHasDiscount, so a failure is reported on its own and the params and options after it are still sent.
+    try {
+      const capabilities = this.shopApi?.extension?.capabilities;
+      const list = capabilities?.value ?? capabilities?.current;
+      return Array.isArray(list) && list.includes(CUSTOMER_PRIVACY_CAPABILITY) ? "t" : undefined;
+    } catch (error) {
+      this.captureException(error, { extra: { message: "Unable to read extension capabilities" } });
+      return undefined;
+    }
   }
 
   /**
@@ -449,10 +471,29 @@ export default class Api {
   }
 
   /**
+   * @private Whether customer_id and the email hashes may be sent.
+   * They are withheld only when Shopify explicitly disallows marketing or the sale of data, and the offer is still requested without them.
+   * A flag that is missing or unreadable is unknown, not a refusal, so the identifiers are still sent.
+   */
+  canSendShopperIdentifiers() {
+    try {
+      const allowed = this.shopApi?.customerPrivacy?.current?.allowedProcessing;
+      return allowed?.marketing !== false && allowed?.saleOfData !== false;
+    } catch {
+      // Not reported here: this runs on every request, and addPrivacyParams already reports a read that throws on the flow request.
+      return true;
+    }
+  }
+
+  /**
    * @private Builds the form body for the flow request, or null when there is nothing to send in one.
    * Hashes of the buyer's email go here and never in a URL, and the email itself is never sent.
    */
   flowRequestBody() {
+    if (!this.canSendShopperIdentifiers()) {
+      return null;
+    }
+
     // Best-effort: reading protected customer data can throw, and the flow must still be created without it.
     try {
       const hashes = emailHashes(this.shopApi?.buyerIdentity?.email?.current);

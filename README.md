@@ -25,16 +25,15 @@ import { useEffect, useState } from "preact/hooks";
 import UptickApi from "@uptick-ads/shopify-extensibility/services/api.js";
 import UptickFlow from "@uptick-ads/shopify-extensibility/components/UptickFlow.jsx";
 
-const api = new UptickApi();
-
 export default function Offers() {
+  const [api] = useState(() => new UptickApi());
   const [loading, setLoading] = useState(true);
   const [offer, setOffer] = useState(null);
 
   useEffect(() => {
     api.setup({ shopApi: shopify, setLoading });
     api.getInitialOffer("order_confirmation").then(setOffer);
-  }, []);
+  }, [api]);
 
   async function nextOffer(url) {
     setOffer(await api.getNextOffer(url));
@@ -43,6 +42,8 @@ export default function Offers() {
   return <UptickFlow offer={offer} loading={loading} nextOffer={nextOffer} />;
 }
 ```
+
+An `UptickApi` instance loads one flow, and a second `getInitialOffer` call on it returns no offer. Creating it in `useState`, as above, gives each mount its own instance, so the component can unmount and mount again. Each mount then starts a new flow. If your extension's entry file renders the component only once, you can create the instance at module level instead and pass it in as a prop.
 
 Pass `"order_status"` instead of `"order_confirmation"` on the order status page.
 

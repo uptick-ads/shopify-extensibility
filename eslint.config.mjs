@@ -20,7 +20,8 @@ const localRules = {
         },
         schema: [],
         messages: {
-          missing: "Start this file with /** @jsxImportSource preact */ so it builds from node_modules."
+          missing: "Start this file with /** @jsxImportSource preact */ so it builds from node_modules.",
+          conflict: "Remove '{{pragma}}'. It overrides the Preact JSX pragma at the top of the file."
         }
       },
       create(context) {
@@ -34,13 +35,25 @@ const localRules = {
             hasJsx = true;
           },
           "Program:exit"(node) {
-            const [first] = context.sourceCode.getAllComments();
+            if (!hasJsx) return;
+
+            const comments = context.sourceCode.getAllComments();
+            const [first] = comments;
             const hasPragma = first?.type === "Block" &&
               first.loc.start.line === 1 &&
               /^\*\s*@jsxImportSource\s+preact\s*$/.test(first.value);
 
-            if (hasJsx && !hasPragma) {
+            if (!hasPragma) {
               context.report({ node, messageId: "missing" });
+            }
+
+            // esbuild reads these pragmas from any comment in the file, and the last one wins.
+            for (const comment of comments) {
+              for (const [pragma, name, value] of comment.value.matchAll(/@(jsxImportSource|jsxRuntime)\s+(\S+)/g)) {
+                if (value !== (name === "jsxRuntime" ? "automatic" : "preact")) {
+                  context.report({ loc: comment.loc, messageId: "conflict", data: { pragma } });
+                }
+              }
             }
           }
         };

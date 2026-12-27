@@ -9,6 +9,43 @@ import globals from "globals";
 
 const localRules = {
   rules: {
+    // Bundlers such as esbuild ignore jsconfig.json for files under
+    // node_modules, so each file has to name its own JSX runtime when this
+    // repository is installed as a package. Without it they fall back to React.
+    "require-preact-jsx-pragma": {
+      meta: {
+        type: "problem",
+        docs: {
+          description: "Require the Preact JSX import source pragma in JSX source files"
+        },
+        schema: [],
+        messages: {
+          missing: "Start this file with /** @jsxImportSource preact */ so it builds from node_modules."
+        }
+      },
+      create(context) {
+        let hasJsx = context.filename.endsWith(".jsx");
+
+        return {
+          JSXElement() {
+            hasJsx = true;
+          },
+          JSXFragment() {
+            hasJsx = true;
+          },
+          "Program:exit"(node) {
+            const [first] = context.sourceCode.getAllComments();
+            const hasPragma = first?.type === "Block" &&
+              first.loc.start.line === 1 &&
+              /^\*\s*@jsxImportSource\s+preact\s*$/.test(first.value);
+
+            if (hasJsx && !hasPragma) {
+              context.report({ node, messageId: "missing" });
+            }
+          }
+        };
+      }
+    },
     "no-duplicate-jsx-props": {
       meta: {
         type: "problem",
@@ -175,6 +212,9 @@ export default [
       "utilities/**/*.{js,jsx}"
     ],
     ignores: ["**/*.test.{js,jsx}"],
+    rules: {
+      "local/require-preact-jsx-pragma": "error"
+    },
     languageOptions: {
       globals: {
         ...globals.worker,

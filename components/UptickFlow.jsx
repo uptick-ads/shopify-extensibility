@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 import Generator from "../generation/Generator.jsx";
 
 export default function UptickOffer({ offer, loading, nextOffer, children }) {

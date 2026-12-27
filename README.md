@@ -59,7 +59,16 @@ transformIgnorePatterns: [
 ]
 ```
 
-Your Babel configuration must also compile JSX with Preact, for example `["@babel/preset-react", { runtime: "automatic", importSource: "preact" }]`.
+Babel must also convert the package's ES modules to CommonJS and compile its JSX with Preact. Put this in a project-wide `babel.config.cjs`, because Babel doesn't apply a `.babelrc` to files in `node_modules`:
+
+```js
+module.exports = {
+  presets: [
+    "@babel/preset-env",
+    ["@babel/preset-react", { runtime: "automatic", importSource: "preact" }]
+  ]
+};
+```
 
 ## Local development against a host
 
@@ -74,5 +83,5 @@ npm install /path/to/uptick-ads-shopify-extensibility-1.0.0.tgz
 
 Run `npm ci`, then `npm run lint` and `npm run test:coverage`.
 
-- Every JSX source file must start with `/** @jsxImportSource preact */`. Lint enforces it.
+- Every JSX source file must start with exactly `/** @jsxImportSource preact */` on one line, with no other `@jsxImportSource` or `@jsxRuntime` comment after it. Lint enforces both.
 - The Git hooks are installed by `postprepare`, not `prepare`. npm installs all of a git dependency's development dependencies when it has a `prepare` script, so adding one would slow down every host's install.

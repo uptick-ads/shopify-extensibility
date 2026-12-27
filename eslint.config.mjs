@@ -21,7 +21,7 @@ const localRules = {
         schema: [],
         messages: {
           missing: "Start this file with /** @jsxImportSource preact */ so it builds from node_modules.",
-          conflict: "Remove '{{pragma}}'. It overrides the Preact JSX pragma at the top of the file."
+          conflict: "Remove '{{pragma}}' from this comment. It can override the Preact JSX pragma at the top of the file."
         }
       },
       create(context) {
@@ -37,22 +37,23 @@ const localRules = {
           "Program:exit"(node) {
             if (!hasJsx) return;
 
-            const comments = context.sourceCode.getAllComments();
-            const [first] = comments;
+            // esbuild takes the import source up to the next space, so a line break
+            // on either side of `preact` leaves it with the wrong one.
+            const [first, ...others] = context.sourceCode.getAllComments();
             const hasPragma = first?.type === "Block" &&
               first.loc.start.line === 1 &&
-              /^\*\s*@jsxImportSource\s+preact\s*$/.test(first.value);
+              first.value === "* @jsxImportSource preact ";
 
             if (!hasPragma) {
               context.report({ node, messageId: "missing" });
+              return;
             }
 
             // esbuild reads these pragmas from any comment in the file, and the last one wins.
-            for (const comment of comments) {
-              for (const [pragma, name, value] of comment.value.matchAll(/@(jsxImportSource|jsxRuntime)\s+(\S+)/g)) {
-                if (value !== (name === "jsxRuntime" ? "automatic" : "preact")) {
-                  context.report({ loc: comment.loc, messageId: "conflict", data: { pragma } });
-                }
+            for (const comment of others) {
+              const [pragma] = comment.value.match(/@jsx(?:ImportSource|Runtime)\b/) ?? [];
+              if (pragma != null) {
+                context.report({ loc: comment.loc, messageId: "conflict", data: { pragma } });
               }
             }
           }

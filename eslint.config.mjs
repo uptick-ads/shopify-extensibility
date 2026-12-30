@@ -9,6 +9,57 @@ import globals from "globals";
 
 const localRules = {
   rules: {
+    // Bundlers such as esbuild ignore jsconfig.json for files under
+    // node_modules, so each file has to name its own JSX runtime when this
+    // repository is installed as a package. Without it they fall back to React.
+    "require-preact-jsx-pragma": {
+      meta: {
+        type: "problem",
+        docs: {
+          description: "Require the Preact JSX import source pragma in JSX source files"
+        },
+        schema: [],
+        messages: {
+          missing: "Start this file with /** @jsxImportSource preact */ so it builds from node_modules.",
+          conflict: "Remove '{{pragma}}' from this comment. It can override the Preact JSX pragma at the top of the file."
+        }
+      },
+      create(context) {
+        let hasJsx = context.filename.endsWith(".jsx");
+
+        return {
+          JSXElement() {
+            hasJsx = true;
+          },
+          JSXFragment() {
+            hasJsx = true;
+          },
+          "Program:exit"(node) {
+            if (!hasJsx) return;
+
+            // esbuild takes the import source up to the next space, so a line break
+            // on either side of `preact` leaves it with the wrong one.
+            const [first, ...others] = context.sourceCode.getAllComments();
+            const hasPragma = first?.type === "Block" &&
+              first.loc.start.line === 1 &&
+              first.value === "* @jsxImportSource preact ";
+
+            if (!hasPragma) {
+              context.report({ node, messageId: "missing" });
+              return;
+            }
+
+            // esbuild reads these pragmas from any comment in the file, and the last one wins.
+            for (const comment of others) {
+              const [pragma] = comment.value.match(/@jsx(?:ImportSource|Runtime)\b/) ?? [];
+              if (pragma != null) {
+                context.report({ loc: comment.loc, messageId: "conflict", data: { pragma } });
+              }
+            }
+          }
+        };
+      }
+    },
     "no-duplicate-jsx-props": {
       meta: {
         type: "problem",
@@ -175,6 +226,9 @@ export default [
       "utilities/**/*.{js,jsx}"
     ],
     ignores: ["**/*.test.{js,jsx}"],
+    rules: {
+      "local/require-preact-jsx-pragma": "error"
+    },
     languageOptions: {
       globals: {
         ...globals.worker,

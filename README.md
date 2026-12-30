@@ -18,20 +18,21 @@ In an npm workspace, add `-w <extension folder>` so the dependency is recorded i
 
 ## Configure the extension
 
-Declare these capabilities in the host's `shopify.extension.toml`, under the `[[extensions]]` entry that renders the offers:
+The host's `shopify.extension.toml` has to declare `network_access`, under the `[[extensions]]` entry that renders the offers. The customer privacy capability is optional, and only matters for offers that open in a sheet:
 
 ```toml
 [extensions.capabilities]
 network_access = true
 
+# Optional
 [extensions.capabilities.collect_buyer_consent]
 customer_privacy = true
 ```
 
-- **`network_access`** is required. The package loads every offer from the Uptick API with `fetch`. Without it, Shopify blocks those requests, `getInitialOffer` returns `false`, and the shopper sees no offer. The only sign is an error passed to `captureException`, which logs to the console by default.
-- **`collect_buyer_consent.customer_privacy`** is needed for offers that open in a sheet, because Shopify only renders a sheet for extensions that declare it. Without it, the package doesn't tell Uptick that the extension can show sheets, so Uptick doesn't send them. Other offers still work.
+- **`network_access`** is required. The package loads every offer from the Uptick API with `fetch`. Without it, Shopify blocks those requests, `getInitialOffer` returns `false`, and the shopper sees no offer. The failure is only reported through `captureException` and `captureWarning`, which log to the console by default.
+- **`collect_buyer_consent.customer_privacy`** is optional. With it, the package tells Uptick that the extension can show offers that open in a sheet. Without it, the package leaves that out, so Uptick doesn't send those offers. All other offers work the same either way.
 
-Shopify also has to approve network access for your app before you can publish the extension. Request it in the Dev Dashboard, in the app's settings under **Access requests**. See [Shopify's network access documentation](https://shopify.dev/docs/apps/build/checkout/capabilities#network-access).
+You also have to request network access for your app before you can publish the extension. Do this in the Dev Dashboard, in the app's settings under **Access requests**. Approval is automatic and takes effect immediately. See [Shopify's network access documentation](https://shopify.dev/docs/apps/build/checkout/capabilities#network-access).
 
 ## Use
 

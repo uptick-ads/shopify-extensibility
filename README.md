@@ -16,6 +16,23 @@ In an npm workspace, add `-w <extension folder>` so the dependency is recorded i
 
 `preact` `^10.10.0` is a peer dependency. The host extension must depend on it, so the bundle contains a single copy shared by the host and this package. Node 24.11 or newer is required.
 
+## Configure the extension
+
+Declare these capabilities in the host's `shopify.extension.toml`, under the `[[extensions]]` entry that renders the offers:
+
+```toml
+[extensions.capabilities]
+network_access = true
+
+[extensions.capabilities.collect_buyer_consent]
+customer_privacy = true
+```
+
+- **`network_access`** is required. The package loads every offer from the Uptick API with `fetch`. Without it, Shopify blocks those requests, `getInitialOffer` returns `false`, and the shopper sees no offer. The only sign is an error passed to `captureException`, which logs to the console by default.
+- **`collect_buyer_consent.customer_privacy`** is needed for offers that open in a sheet, because Shopify only renders a sheet for extensions that declare it. Without it, the package doesn't tell Uptick that the extension can show sheets, so Uptick doesn't send them. Other offers still work.
+
+Shopify also has to approve network access for your app before you can publish the extension. Request it in the Dev Dashboard, in the app's settings under **Access requests**. See [Shopify's network access documentation](https://shopify.dev/docs/apps/build/checkout/capabilities#network-access).
+
 ## Use
 
 Import modules by path, including the file extension. The package ships its source and has no main entry point.
